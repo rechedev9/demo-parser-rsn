@@ -292,12 +292,32 @@ func (p *parser) parseFrame() bool {
 		return true
 	}
 
-	buf := p.bitReader.ReadBytes(int(size))
+	var buf []byte
+
+	if isCSTVBroadcast {
+		buf = p.bitReader.ReadBytes(int(size)) // broadcast messages keep a reference to buf
+	} else {
+		// proto.Unmarshal() copies what it keeps, so the buffers can be reused for the next frame
+		p.frameBuffer = p.frameBuffer[:0]
+		p.bitReader.ReadBytesInto(&p.frameBuffer, int(size))
+		buf = p.frameBuffer
+	}
 
 	if msgCompressed {
-		var err error
+		var (
+			dst []byte
+			err error
+		)
 
-		buf, err = snappy.Decode(nil, buf)
+		if !isCSTVBroadcast {
+			dst = p.decompressBuffer[:cap(p.decompressBuffer)]
+		}
+
+		buf, err = snappy.Decode(dst, buf)
+		if err == nil && !isCSTVBroadcast {
+			p.decompressBuffer = buf
+		}
+
 		if err != nil {
 			if errors.Is(err, snappy.ErrCorrupt) {
 				p.eventDispatcher.Dispatch(events.ParserWarn{

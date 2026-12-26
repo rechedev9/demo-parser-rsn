@@ -1,9 +1,9 @@
 package demoinfocs
 
 import (
-	"bytes"
 	"embed"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
@@ -333,14 +333,26 @@ func (p *parser) handleDemoPacket(pack *msg.CDemoPacket) {
 		return
 	}
 
-	r := bitread.NewSmallBitReader(bytes.NewReader(b))
+	r := bitread.NewSliceReader(b)
 
 	p.pendingMessagesCache = p.pendingMessagesCache[:0]
 
-	for len(b)*8-r.ActualPosition() > 7 {
+	// The messages of a packet never add up to more than the packet itself.
+	// They can share one reused buffer because proto.Unmarshal() copies what it keeps.
+	p.packetBuffer = slices.Grow(p.packetBuffer[:0], len(b))
+	free := p.packetBuffer[:cap(p.packetBuffer)]
+
+	for r.RemainingBits() > 7 {
 		t := int32(r.ReadUBitInt())
-		size := r.ReadVarInt32()
-		buf := r.ReadBytes(int(size))
+		size := int(r.ReadVarInt32())
+
+		if size > r.RemainingBits()>>3 {
+			panic(io.ErrUnexpectedEOF)
+		}
+
+		buf := free[:size:size]
+		free = free[size:]
+		r.ReadBytesInto(buf)
 
 		p.pendingMessagesCache = append(p.pendingMessagesCache, pendingMessage{t, buf})
 	}

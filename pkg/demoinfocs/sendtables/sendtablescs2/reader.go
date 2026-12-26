@@ -213,6 +213,26 @@ func (r *reader) refillByte() {
 	r.bitCount = 8
 }
 
+// bufferAhead loads the next 4 bytes into bitVal if there are that many left.
+// Only valid while bitCount <= 32. The byte-aligned fast paths need bitCount < 8,
+// so call unreadWholeBytes() before reading anything but bits.
+func (r *reader) bufferAhead() {
+	if r.size-r.pos < 4 {
+		return
+	}
+
+	r.bitVal |= uint64(binary.LittleEndian.Uint32(r.buf[r.pos:])) << r.bitCount
+	r.pos += 4
+	r.bitCount += 32
+}
+
+// unreadWholeBytes gives back the bytes that bufferAhead() loaded and nobody read.
+func (r *reader) unreadWholeBytes() {
+	r.pos -= r.bitCount >> 3
+	r.bitCount &= 7
+	r.bitVal &= 1<<r.bitCount - 1
+}
+
 // readUBitVar reads a variable length uint32 with encoding in last to bits of 6 bit group
 func (r *reader) readUBitVar() uint32 {
 	ret := r.readBits(6)

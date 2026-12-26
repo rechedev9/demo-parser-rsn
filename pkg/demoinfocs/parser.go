@@ -100,6 +100,9 @@ type parser struct {
 	bitReader                       *bit.BitReader
 	stParser                        sendTableParser
 	additionalNetMessageCreators    map[int]NetMessageCreator // Map of net-message-IDs to NetMessageCreators (for parsing custom net-messages)
+	frameBuffer                     []byte                    // Reused for the raw data of each frame, only valid until the next frame
+	decompressBuffer                []byte                    // Like frameBuffer, for decompressed frames
+	packetBuffer                    []byte                    // Like frameBuffer, for the messages inside a packet
 	msgQueue                        chan any                  // Queue of net-messages
 	msgDispatcher                   *dp.Dispatcher            // Net-message dispatcher
 	decryptionKey                   []byte                    // Stored in `match730_*.dem.info` see MatchInfoDecryptionKey().

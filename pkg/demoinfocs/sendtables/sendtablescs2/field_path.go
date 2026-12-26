@@ -307,40 +307,59 @@ func (fp *fieldPath) release() {
 func readFieldPaths(r *reader, paths *[]*fieldPath) int {
 	fp := newFieldPath()
 	i := 0
-	node := int16(0) // root is always index 0 in fpHuffNodes
 
-	for !fp.done {
-		var next int16
-		if r.readBoolean() {
-			next = fpHuffNodes[node].right
-		} else {
-			next = fpHuffNodes[node].left
+	for {
+		fieldPathTable[readFieldPathOp(r)].fn(r, fp)
+
+		if fp.done {
+			break
 		}
 
-		if fpHuffNodes[next].left < 0 { //nolint:nestif // leaf node
-			node = 0 // reset to root
-			fieldPathTable[fpHuffNodes[next].value].fn(r, fp)
-
-			if !fp.done {
-				if len(*paths) <= i {
-					*paths = append(*paths, fp.copy())
-				} else {
-					x := (*paths)[i]
-					x.last = fp.last
-					x.done = fp.done
-					// Only copy the active portion of the path
-					copy(x.path[:fp.last+1], fp.path[:fp.last+1])
-				}
-				i++
-			}
+		if len(*paths) <= i {
+			*paths = append(*paths, fp.copy())
 		} else {
-			node = next
+			x := (*paths)[i]
+			x.last = fp.last
+			x.done = fp.done
+			// Only copy the active portion of the path
+			copy(x.path[:fp.last+1], fp.path[:fp.last+1])
 		}
+		i++
 	}
 
+	r.unreadWholeBytes()
 	fp.release()
 
 	return i
+}
+
+// readFieldPathOp reads the huffman code of the next operation and returns its index in fieldPathTable.
+// It may buffer whole bytes ahead, see reader.unreadWholeBytes().
+func readFieldPathOp(r *reader) int {
+	if r.bitCount < fpHuffTableBits {
+		r.bufferAhead()
+	}
+
+	// Near the end of the data there can be fewer bits than the table wants, then the missing ones are 0
+	// and the entry only counts if it doesn't use them.
+	e := fpHuffTable[r.bitVal&(1<<fpHuffTableBits-1)]
+	if e.bits != 0 && uint32(e.bits) <= r.bitCount {
+		r.bitVal >>= e.bits
+		r.bitCount -= uint32(e.bits)
+
+		return int(e.op)
+	}
+
+	node := fpHuffNodes[0]
+	for node.left >= 0 {
+		if r.readBoolean() {
+			node = fpHuffNodes[node.right]
+		} else {
+			node = fpHuffNodes[node.left]
+		}
+	}
+
+	return int(node.value)
 }
 
 // newHuffmanTree creates a new huffmanTree from the field path table

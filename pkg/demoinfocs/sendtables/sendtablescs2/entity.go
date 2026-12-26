@@ -30,8 +30,11 @@ type Entity struct {
 	// (see fpFlatKey) for O(1) non-string dispatch in the hot readFields path.
 	// Only populated for paths that fit in the flat key range.
 	handlersByFP map[uint64][]st.PropertyUpdateHandler
-	hasHandlers  bool // cached: len(updateHandlers) > 0
-	propCache    map[string]st.Property
+	// handlerFilter has a bit set for every key in handlersByFP (see handlerFilterBit),
+	// so that updates nobody listens to skip the map lookup.
+	handlerFilter [4]uint64
+	hasHandlers   bool // cached: len(updateHandlers) > 0
+	propCache     map[string]st.Property
 }
 
 func (e *Entity) ServerClass() st.ServerClass {
@@ -98,6 +101,16 @@ func (e *Entity) addHandlerByFP(name string, handler st.PropertyUpdateHandler) {
 		e.handlersByFP = make(map[uint64][]st.PropertyUpdateHandler)
 	}
 	e.handlersByFP[key] = append(e.handlersByFP[key], handler)
+
+	word, bit := handlerFilterBit(key)
+	e.handlerFilter[word] |= bit
+}
+
+// handlerFilterBit returns the position of an fpFlatKey in Entity.handlerFilter.
+func handlerFilterBit(key uint64) (word, bit uint64) {
+	h := key * 0x9E3779B97F4A7C15 >> 56 // Fibonacci hashing, the top 8 bits
+
+	return h >> 6, 1 << (h & 63)
 }
 
 type bindFactory func(variable any) st.PropertyUpdateHandler
@@ -494,6 +507,11 @@ func (e *Entity) readFields(r *reader, paths *[]*fieldPath) {
 func (e *Entity) dispatchUpdate(fp *fieldPath, val any) {
 	if e.handlersByFP != nil {
 		if key, ok := fpFlatKey(fp); ok {
+			word, bit := handlerFilterBit(key)
+			if e.handlerFilter[word]&bit == 0 {
+				return
+			}
+
 			for _, h := range e.handlersByFP[key] {
 				h(st.PropertyValue{Any: val})
 			}

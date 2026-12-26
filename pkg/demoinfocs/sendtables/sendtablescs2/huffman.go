@@ -17,8 +17,42 @@ type fpHuffNode struct {
 // The root is always at index 0.
 var fpHuffNodes []fpHuffNode
 
+const fpHuffTableBits = 8
+
+// fpHuffEntry is the result of walking fpHuffNodes with the next fpHuffTableBits bits.
+// bits == 0 means that the code is longer than that and needs the tree.
+type fpHuffEntry struct {
+	op   uint8
+	bits uint8
+}
+
+// fpHuffTable decodes short codes, which are nearly all of them, in one lookup.
+var fpHuffTable [1 << fpHuffTableBits]fpHuffEntry
+
 func init() {
 	fpHuffNodes = buildFlatHuffmanTree(newHuffmanTree())
+	fpHuffTable = buildHuffmanTable(fpHuffNodes)
+}
+
+func buildHuffmanTable(nodes []fpHuffNode) (table [1 << fpHuffTableBits]fpHuffEntry) {
+	for code := range table {
+		node := nodes[0]
+
+		for bits := 1; bits <= fpHuffTableBits; bits++ {
+			if code>>(bits-1)&1 == 1 {
+				node = nodes[node.right]
+			} else {
+				node = nodes[node.left]
+			}
+
+			if node.left < 0 {
+				table[code] = fpHuffEntry{op: uint8(node.value), bits: uint8(bits)} //nolint:gosec
+				break
+			}
+		}
+	}
+
+	return table
 }
 
 // buildFlatHuffmanTree converts an interface-based huffman tree into a flat
