@@ -274,6 +274,28 @@ type pendingMessage struct {
 	buf []byte
 }
 
+// unreadUserCmds holds a CSVCMsg_UserCommands that had no handler when it was read.
+// These messages are a third of all allocations, and only few programs use them.
+type unreadUserCmds struct {
+	data []byte
+}
+
+// handleUnreadUserCmds covers handlers that were registered after the message was read.
+func (p *parser) handleUnreadUserCmds(m *unreadUserCmds) {
+	if !p.userCmdsHandled.Load() {
+		return
+	}
+
+	cmds := new(msg.CSVCMsg_UserCommands)
+
+	err := proto.Unmarshal(m.data, cmds)
+	if err != nil {
+		panic(err)
+	}
+
+	p.msgDispatcher.Dispatch(cmds)
+}
+
 // Calculates the priority of the message. Lower is more important.
 func (m *pendingMessage) priority() int {
 	switch m.t {
@@ -373,6 +395,12 @@ func (p *parser) handleDemoPacket(pack *msg.CDemoPacket) {
 			continue
 		}
 
+		if m.t == int32(msg.SVC_Messages_svc_UserCmds) && !p.userCmdsHandled.Load() {
+			p.enqueue(&unreadUserCmds{data: slices.Clone(m.buf)})
+
+			continue
+		}
+
 		msg := msgCreator()
 
 		err := proto.Unmarshal(m.buf, msg)
@@ -380,7 +408,7 @@ func (p *parser) handleDemoPacket(pack *msg.CDemoPacket) {
 			panic(err) // FIXME: avoid panic
 		}
 
-		p.msgQueue <- msg
+		p.enqueue(msg)
 	}
 }
 

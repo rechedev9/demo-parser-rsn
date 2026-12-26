@@ -7,7 +7,7 @@ import (
 )
 
 type fieldPath struct {
-	path []int
+	path [7]int
 	last int
 	done bool
 }
@@ -257,9 +257,7 @@ func (fp *fieldPath) pop(n int) {
 // copy returns a copy of the fieldPath
 func (fp *fieldPath) copy() *fieldPath {
 	x := fpPool.Get().(*fieldPath)
-	copy(x.path, fp.path)
-	x.last = fp.last
-	x.done = fp.done
+	*x = *fp
 	return x
 }
 
@@ -281,21 +279,13 @@ func newFieldPath() *fieldPath {
 
 var fpPool = &sync.Pool{
 	New: func() interface{} {
-		return &fieldPath{
-			path: make([]int, 7),
-			last: 0,
-			done: false,
-		}
+		return new(fieldPath)
 	},
 }
 
-var fpReset = []int{-1, 0, 0, 0, 0, 0, 0}
-
 // reset resets the fieldPath to the empty value
 func (fp *fieldPath) reset() {
-	copy(fp.path, fpReset)
-	fp.last = 0
-	fp.done = false
+	*fp = fieldPath{path: [7]int{-1}}
 }
 
 // release returns the fieldPath to the pool for re-use
@@ -303,49 +293,53 @@ func (fp *fieldPath) release() {
 	fpPool.Put(fp)
 }
 
-// readFieldPaths reads a new slice of fieldPath values from the given reader
-func readFieldPaths(r *reader, paths *[]*fieldPath) int {
+// plusOps is the number of operations at the start of fieldPathTable that add their index + 1 and read nothing.
+const plusOps = 4
+
+// readFieldPaths reads all fieldPath values from the given reader into paths, which it reuses.
+func readFieldPaths(r *reader, paths []fieldPath) []fieldPath {
 	fp := newFieldPath()
-	i := 0
+	paths = paths[:0]
 
 	for {
-		fieldPathTable[readFieldPathOp(r)].fn(r, fp)
-
-		if fp.done {
-			break
-		}
-
-		if len(*paths) <= i {
-			*paths = append(*paths, fp.copy())
+		op := readFieldPathOp(r)
+		if op < plusOps {
+			fp.path[fp.last] += op + 1 // PlusOne to PlusFour, more than half of all operations
 		} else {
-			x := (*paths)[i]
-			x.last = fp.last
-			x.done = fp.done
-			// Only copy the active portion of the path
-			copy(x.path[:fp.last+1], fp.path[:fp.last+1])
+			fieldPathTable[op].fn(r, fp)
+
+			if fp.done {
+				break
+			}
 		}
-		i++
+
+		if len(paths) < cap(paths) {
+			paths = paths[:len(paths)+1]
+		} else {
+			paths = append(paths, fieldPath{})
+		}
+
+		// Copying the whole struct right after writing a part of it is slower than this loop
+		x := &paths[len(paths)-1]
+		x.last = fp.last
+
+		for i := 0; i <= fp.last; i++ {
+			x.path[i] = fp.path[i]
+		}
 	}
 
-	r.unreadWholeBytes()
 	fp.release()
 
-	return i
+	return paths
 }
 
 // readFieldPathOp reads the huffman code of the next operation and returns its index in fieldPathTable.
-// It may buffer whole bytes ahead, see reader.unreadWholeBytes().
 func readFieldPathOp(r *reader) int {
-	if r.bitCount < fpHuffTableBits {
-		r.bufferAhead()
-	}
-
 	// Near the end of the data there can be fewer bits than the table wants, then the missing ones are 0
 	// and the entry only counts if it doesn't use them.
-	e := fpHuffTable[r.bitVal&(1<<fpHuffTableBits-1)]
-	if e.bits != 0 && uint32(e.bits) <= r.bitCount {
-		r.bitVal >>= e.bits
-		r.bitCount -= uint32(e.bits)
+	e := fpHuffTable[r.peek()&(1<<fpHuffTableBits-1)]
+	if e.bits != 0 && uint(e.bits) <= r.remBits() {
+		r.pos += uint(e.bits)
 
 		return int(e.op)
 	}

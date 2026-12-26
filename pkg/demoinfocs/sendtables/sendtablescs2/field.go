@@ -16,6 +16,13 @@ const (
 )
 
 type field struct {
+	// Used for every update of an entity, together at the start so they share a cache line
+	model        int
+	serializer   *serializer
+	decoder      fieldDecoder
+	baseDecoder  fieldDecoder
+	childDecoder fieldDecoder
+
 	varName           string
 	varType           string
 	sendNode          string
@@ -27,13 +34,7 @@ type field struct {
 	lowValue          *float32
 	highValue         *float32
 	fieldType         *fieldType
-	serializer        *serializer
-	model             int
 	polyTypes         map[uint32]*serializer
-
-	decoder      fieldDecoder
-	baseDecoder  fieldDecoder
-	childDecoder fieldDecoder
 }
 
 func newField(serializers map[string]*serializer, ser *msg.CSVCMsg_FlattenedSerializer, f *msg.ProtoFlattenedSerializerFieldT) *field {
@@ -137,40 +138,6 @@ func (f *field) getNameForFieldPath(fp *fieldPath, pos int) []string {
 	}
 
 	return x
-}
-
-// getDecoderAndCollection returns the decoder and whether this field path is a
-// variable-length collection update that requires fieldState handling.
-// This encodes the (base && variableArray|variableTable) check directly,
-// avoiding a separate getFieldForFieldPath traversal.
-func (f *field) getDecoderAndCollection(fp *fieldPath, pos int) (fieldDecoder, bool) {
-	switch f.model {
-	case fieldModelFixedArray:
-		return f.decoder, false
-
-	case fieldModelFixedTable:
-		if fp.last == pos-1 {
-			return f.baseDecoder, false // base decoder but fixed, no fieldState update
-		}
-
-		return f.serializer.getDecoderAndCollection(fp, pos)
-
-	case fieldModelVariableArray:
-		if fp.last == pos {
-			return f.childDecoder, false
-		}
-
-		return f.baseDecoder, true // variable collection update
-
-	case fieldModelVariableTable:
-		if fp.last >= pos+1 {
-			return f.serializer.getDecoderAndCollection(fp, pos+1)
-		}
-
-		return f.baseDecoder, true // variable collection update
-	}
-
-	return f.decoder, false
 }
 
 func (f *field) getFieldPathForName(fp *fieldPath, name string) bool {

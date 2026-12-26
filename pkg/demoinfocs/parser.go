@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang/geo/r3"
@@ -105,6 +107,7 @@ type parser struct {
 	packetBuffer                    []byte                    // Like frameBuffer, for the messages inside a packet
 	msgQueue                        chan any                  // Queue of net-messages
 	msgDispatcher                   *dp.Dispatcher            // Net-message dispatcher
+	userCmdsHandled                 atomic.Bool               // Whether a net-message handler for CSVCMsg_UserCommands was registered, see unreadUserCmds
 	decryptionKey                   []byte                    // Stored in `match730_*.dem.info` see MatchInfoDecryptionKey().
 	gameEventHandler                gameEventHandler
 	eventDispatcher                 *dp.Dispatcher
@@ -284,6 +287,11 @@ Returns an identifier with which the handler can be removed via UnregisterNetMes
 See also: RegisterEventHandler()
 */
 func (p *parser) RegisterNetMessageHandler(handler any) dp.HandlerIdentifier {
+	t := reflect.TypeOf(handler)
+	if t != nil && t.Kind() == reflect.Func && t.NumIn() == 1 && reflect.TypeFor[*msg.CSVCMsg_UserCommands]().AssignableTo(t.In(0)) {
+		p.userCmdsHandled.Store(true)
+	}
+
 	return p.msgDispatcher.RegisterHandler(handler)
 }
 
@@ -580,6 +588,7 @@ func NewParserWithConfig(demostream io.Reader, config ParserConfig) Parser {
 	p.msgDispatcher.RegisterHandler(p.handleClassInfo)
 	p.msgDispatcher.RegisterHandler(p.handleStringTables)
 	p.msgDispatcher.RegisterHandler(p.handleFrameParsed)
+	p.msgDispatcher.RegisterHandler(p.handleUnreadUserCmds)
 	p.msgDispatcher.RegisterHandler(p.gameState.handleIngameTickNumber)
 
 	if config.MsgQueueBufferSize >= 0 {

@@ -63,9 +63,9 @@ type Parser struct {
 	classesById                 map[int32]*class //nolint:revive
 	classesByName               map[string]*class
 	entityFullPackets           int
-	entities                    map[int32]*Entity
+	entities                    []*Entity // by index, nil if there is none
 	entityHandlers              []st.EntityHandler
-	pathCache                   []*fieldPath
+	pathCache                   []fieldPath
 	tuplesCache                 []tuple
 	packetEntitiesPanicWarnFunc func(error)
 }
@@ -113,7 +113,6 @@ func NewParser(packetEntitiesPanicWarnFunc func(error)) *Parser {
 		classBaselines:              make(map[int32][]byte),
 		classesById:                 make(map[int32]*class),
 		classesByName:               make(map[string]*class),
-		entities:                    make(map[int32]*Entity),
 		packetEntitiesPanicWarnFunc: packetEntitiesPanicWarnFunc,
 	}
 }

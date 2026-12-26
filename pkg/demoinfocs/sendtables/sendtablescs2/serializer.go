@@ -31,11 +31,40 @@ func (s *serializer) getNameForFieldPath(fp *fieldPath, pos int) []string {
 	return s.fields[fp.path[pos]].getNameForFieldPath(fp, pos+1)
 }
 
-// getDecoderAndCollection is a single-pass alternative to calling
-// getFieldForFieldPath + getDecoderForFieldPath2 separately.
-// Returns the decoder and whether this update requires fieldState handling.
-func (s *serializer) getDecoderAndCollection(fp *fieldPath, pos int) (fieldDecoder, bool) {
-	return s.fields[fp.path[pos]].getDecoderAndCollection(fp, pos+1)
+// getDecoderAndCollection returns the decoder for a field path and whether the path is a
+// variable-length collection, whose update changes the length of its fieldState.
+func (s *serializer) getDecoderAndCollection(fp *fieldPath) (fieldDecoder, bool) {
+	for pos := 0; ; {
+		f := s.fields[fp.path[pos]]
+		pos++
+
+		switch f.model {
+		case fieldModelFixedTable:
+			if fp.last == pos-1 {
+				return f.baseDecoder, false // base decoder but fixed, no fieldState update
+			}
+
+			s = f.serializer
+
+		case fieldModelVariableArray:
+			if fp.last == pos {
+				return f.childDecoder, false
+			}
+
+			return f.baseDecoder, true
+
+		case fieldModelVariableTable:
+			if fp.last <= pos {
+				return f.baseDecoder, true
+			}
+
+			s = f.serializer
+			pos++
+
+		default:
+			return f.decoder, false
+		}
+	}
 }
 
 func (s *serializer) getFieldPathForName(fp *fieldPath, name string) bool {

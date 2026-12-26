@@ -32,54 +32,43 @@ func (s *fieldState) get(fp *fieldPath) any {
 }
 
 func (s *fieldState) set(fp *fieldPath, v any) {
-	// Fast path for the common single-level case (fp.last == 0)
-	if fp.last == 0 { //nolint:nestif
-		z := fp.path[0]
-		if y := len(s.state); y <= z {
-			if z+2 > cap(s.state) {
-				newSlice := make([]any, z+1, max(z+2, y*2))
-				copy(newSlice, s.state)
-				s.state = newSlice
-			} else {
-				s.state = s.state[:z+1]
-			}
+	x := s
+
+	for i := 0; i < fp.last; i++ {
+		slot := x.slot(fp.path[i])
+
+		next, ok := (*slot).(*fieldState)
+		if !ok {
+			next = newFieldState()
+			*slot = next
 		}
-		if _, ok := s.state[z].(*fieldState); !ok {
-			s.state[z] = v
-		}
-		return
+
+		x = next
 	}
 
-	x := s
-	z := 0
+	slot := x.slot(fp.path[fp.last])
+	if _, ok := (*slot).(*fieldState); !ok {
+		*slot = v
+	}
+}
 
-	for i := 0; i <= fp.last; i++ {
-		z = fp.path[i]
+// slot returns a pointer to the value at index z, which is only valid until the state grows.
+func (s *fieldState) slot(z int) *any {
+	if z >= len(s.state) {
+		s.grow(z)
+	}
 
-		if y := len(x.state); y <= z {
-			newCap := max(z+2, y*2)
-			if z+2 > cap(x.state) {
-				newSlice := make([]any, z+1, newCap)
-				copy(newSlice, x.state)
-				x.state = newSlice
-			} else {
-				// Re-slice to update the length without allocating new memory
-				x.state = x.state[:z+1]
-			}
-		}
+	return &s.state[z]
+}
 
-		if i == fp.last {
-			if _, ok := x.state[z].(*fieldState); !ok {
-				x.state[z] = v
-			}
-			return
-		}
-
-		if _, ok := x.state[z].(*fieldState); !ok {
-			x.state[z] = newFieldState()
-		}
-
-		x = x.state[z].(*fieldState)
+func (s *fieldState) grow(z int) {
+	if z+2 > cap(s.state) {
+		newSlice := make([]any, z+1, max(z+2, len(s.state)*2))
+		copy(newSlice, s.state)
+		s.state = newSlice
+	} else {
+		// Re-slice to update the length without allocating new memory
+		s.state = s.state[:z+1]
 	}
 }
 

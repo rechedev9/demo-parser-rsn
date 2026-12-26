@@ -410,7 +410,23 @@ func (e *Entity) GetIndex() int32 {
 
 // FindEntity finds a given Entity by index
 func (p *Parser) FindEntity(index int32) *Entity {
+	if index < 0 || int(index) >= len(p.entities) {
+		return nil
+	}
+
 	return p.entities[index]
+}
+
+func (p *Parser) setEntity(index int32, e *Entity) {
+	if index < 0 || index > constants.EntityHandleIndexMaskSource2 {
+		_panicf("invalid entity index %d", index)
+	}
+
+	if n := int(index) + 1; n > len(p.entities) {
+		p.entities = append(p.entities, make([]*Entity, n-len(p.entities))...)
+	}
+
+	p.entities[index] = e
 }
 
 func handle2idx(handle uint64) int32 {
@@ -436,7 +452,7 @@ func (p *Parser) FilterEntity(fb func(*Entity) bool) []*Entity {
 	entities := make([]*Entity, 0)
 
 	for _, et := range p.entities {
-		if fb(et) {
+		if et != nil && fb(et) {
 			entities = append(entities, et)
 		}
 	}
@@ -444,11 +460,13 @@ func (p *Parser) FilterEntity(fb func(*Entity) bool) []*Entity {
 	return entities
 }
 
-func (e *Entity) readFields(r *reader, paths *[]*fieldPath) {
-	n := readFieldPaths(r, paths)
+func (e *Entity) readFields(r *reader, pathCache *[]fieldPath) {
+	paths := readFieldPaths(r, *pathCache)
+	*pathCache = paths
 
-	for _, fp := range (*paths)[:n] {
-		decoder, updateCollection := e.class.serializer.getDecoderAndCollection(fp, 0)
+	for i := range paths {
+		fp := &paths[i]
+		decoder, updateCollection := e.class.serializer.getDecoderAndCollection(fp)
 
 		val := decoder(r)
 
@@ -584,7 +602,7 @@ func (p *Parser) OnPacketEntities(m *msg.CSVCMsg_PacketEntities) error {
 				}
 
 				e = newEntity(index, serial, class)
-				p.entities[index] = e
+				p.setEntity(index, e)
 
 				baseline := p.classBaselines[classID]
 
@@ -613,7 +631,7 @@ func (p *Parser) OnPacketEntities(m *msg.CSVCMsg_PacketEntities) error {
 					continue
 				}
 
-				e = p.entities[index]
+				e = p.FindEntity(index)
 				if e == nil {
 					_panicf("unable to find existing entity %d", index)
 				}
@@ -627,7 +645,7 @@ func (p *Parser) OnPacketEntities(m *msg.CSVCMsg_PacketEntities) error {
 				e.readFields(r, &p.pathCache)
 			}
 		} else {
-			e = p.entities[index]
+			e = p.FindEntity(index)
 			if e == nil {
 				_panicf("unable to find existing entity %d", index)
 			}
@@ -670,7 +688,7 @@ func (p *Parser) OnPacketEntities(m *msg.CSVCMsg_PacketEntities) error {
 		}
 	}
 
-	if r.remBytes() > 1 || r.bitCount > 7 { //nolint:revive,staticcheck
+	if r.remBytes() > 1 { //nolint:revive,staticcheck
 		// FIXME: maybe we should panic("didn't consume all data")
 	}
 

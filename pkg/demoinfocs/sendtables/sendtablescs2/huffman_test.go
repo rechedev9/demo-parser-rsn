@@ -35,9 +35,7 @@ func TestReadFieldPathOp_MatchesTree(t *testing.T) {
 			}
 
 			assert.Equal(t, int(node.value), readFieldPathOp(got))
-			got.unreadWholeBytes()
-			assert.Equal(t, bit, int(got.pos*8-got.bitCount))
-			assert.Less(t, got.bitCount, uint32(8))
+			assert.Equal(t, bit, int(got.pos)) //nolint:gosec
 		}
 
 		got.release()

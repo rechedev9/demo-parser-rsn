@@ -14,12 +14,9 @@ type f32CacheEntry struct {
 
 // reader performs read operations against a buffer
 type reader struct {
-	buf      []byte
-	size     uint32
-	pos      uint32
-	bitVal   uint64 // value of the remaining bits in the current byte
-	bitCount uint32 // number of remaining bits in the current byte
-	strBuf   []byte // reusable buffer for readString
+	buf    []byte
+	pos    uint   // in bits
+	strBuf []byte // reusable buffer for readString
 	// f32Cache is a direct-mapped cache of pre-boxed float32 interface{} values.
 	// Indexed by (bits & f32CacheMask); same bits == same float32 value so reuse is safe.
 	// Retained across pool reuse to maximise hit rate; no reset needed on newReader.
@@ -52,10 +49,7 @@ var readerPool = sync.Pool{
 func newReader(buf []byte) *reader {
 	r := readerPool.Get().(*reader)
 	r.buf = buf
-	r.size = uint32(len(buf)) //nolint:gosec
 	r.pos = 0
-	r.bitVal = 0
-	r.bitCount = 0
 	// strBuf is intentionally kept to reuse its backing array
 	return r
 }
@@ -68,60 +62,72 @@ func (r *reader) release() {
 
 // remBytes calculates the number of unread bytes in the buffer
 func (r *reader) remBytes() uint32 {
-	return r.size - r.pos
+	return uint32(uint(len(r.buf)) - (r.pos+7)>>3) //nolint:gosec
 }
 
-// nextByte reads the next byte from the buffer.
-// The panic is in a separate noinline function so this hot path can be inlined.
-func (r *reader) nextByte() byte {
-	if r.pos >= r.size {
-		r.nextBytePanic()
+// remBits calculates the number of unread bits in the buffer
+func (r *reader) remBits() uint {
+	return uint(len(r.buf))<<3 - r.pos
+}
+
+// The panic is in a separate noinline function to keep the hot paths small.
+//
+//go:noinline
+func (r *reader) insufficientBufferPanic() {
+	_panicf("reader: insufficient buffer (bit %d of %d)", r.pos, len(r.buf)<<3)
+}
+
+// peek returns at least the next 57 bits without consuming them.
+// Bits past the end of the buffer are 0, compare with remBits() before using them.
+func (r *reader) peek() uint64 {
+	i := r.pos >> 3
+	if i+8 <= uint(len(r.buf)) {
+		return binary.LittleEndian.Uint64(r.buf[i:i+8]) >> (r.pos & 7)
 	}
-	x := r.buf[r.pos]
-	r.pos++
-	return x
+
+	return r.peekEnd()
 }
 
 //go:noinline
-func (r *reader) nextBytePanic() {
-	_panicf("nextByte: insufficient buffer (%d of %d)", r.pos, r.size)
+func (r *reader) peekEnd() uint64 {
+	var x uint64
+	for i, b := range r.buf[r.pos>>3:] {
+		x |= uint64(b) << (i << 3)
+	}
+
+	return x >> (r.pos & 7)
 }
 
 // readBits returns the uint32 value for the given number of sequential bits
 func (r *reader) readBits(n uint32) uint32 {
-	for n > r.bitCount {
-		r.bitVal |= uint64(r.nextByte()) << r.bitCount
-		r.bitCount += 8
+	x := r.peek() & (1<<n - 1)
+
+	if uint(n) > r.remBits() {
+		r.insufficientBufferPanic()
 	}
 
-	x := (r.bitVal & ((1 << n) - 1))
-	r.bitVal >>= n
-	r.bitCount -= n
+	r.pos += uint(n)
 
 	return uint32(x) //nolint:gosec
 }
 
 // readByte reads a single byte
 func (r *reader) readByte() byte {
-	// Fast path if we're byte aligned
-	if r.bitCount == 0 {
-		return r.nextByte()
-	}
-
-	return byte(r.readBits(8))
+	return byte(r.readBits(8)) //nolint:gosec
 }
 
 // readBytes reads the given number of bytes
 func (r *reader) readBytes(n uint32) []byte {
 	// Fast path if we're byte aligned
-	if r.bitCount == 0 {
-		r.pos += n
-
-		if r.pos > r.size {
-			_panicf("readBytes: insufficient buffer (%d of %d)", r.pos, r.size)
+	if r.pos&7 == 0 {
+		if uint(n)<<3 > r.remBits() {
+			r.insufficientBufferPanic()
 		}
 
-		return r.buf[r.pos-n : r.pos]
+		start := r.pos >> 3
+		r.pos += uint(n) << 3
+
+		return r.buf[start : start+uint(n)]
 	}
 
 	buf := make([]byte, n)
@@ -135,11 +141,6 @@ func (r *reader) readBytes(n uint32) []byte {
 
 // readLeUint32 reads an little-endian uint32
 func (r *reader) readLeUint32() uint32 {
-	// Fast path if we're byte aligned
-	if r.bitCount == 0 {
-		return binary.LittleEndian.Uint32(r.readBytes(4))
-	}
-
 	return r.readBits(32)
 }
 
@@ -150,15 +151,21 @@ func (r *reader) readLeUint64() uint64 {
 
 // readVarUint64 reads an unsigned 32-bit varint
 func (r *reader) readVarUint32() uint32 {
-	var x, s uint32
-	for {
-		b := uint32(r.readByte())
-		x |= (b & 0x7F) << s
-		s += 7
-		if ((b & 0x80) == 0) || (s == 35) {
-			break
-		}
+	bits := r.peek()         // the longest one has 40 bits
+	x := uint32(bits & 0x7F) //nolint:gosec
+	n := uint(8)
+
+	for bits&0x80 != 0 && n < 40 {
+		bits >>= 8
+		x |= uint32(bits&0x7F) << (n / 8 * 7) //nolint:gosec
+		n += 8
 	}
+
+	if n > r.remBits() {
+		r.insufficientBufferPanic()
+	}
+
+	r.pos += n
 
 	return x
 }
@@ -190,47 +197,14 @@ func (r *reader) readVarUint64() uint64 {
 }
 
 // readBoolean reads and interprets a single bit as true or false.
-// Implemented as a direct bit extraction rather than calling readBits(1)
-// so that this hot function can be inlined by the compiler.
-// The refill is extracted into a noinline helper to keep the budget low.
 func (r *reader) readBoolean() bool {
-	if r.bitCount == 0 {
-		r.refillByte()
+	i := r.pos >> 3
+	if i >= uint(len(r.buf)) {
+		r.insufficientBufferPanic()
 	}
-	b := r.bitVal&1 == 1
-	r.bitVal >>= 1
-	r.bitCount--
-	return b
-}
-
-//go:noinline
-func (r *reader) refillByte() {
-	if r.pos >= r.size {
-		r.nextBytePanic()
-	}
-	r.bitVal = uint64(r.buf[r.pos])
+	b := r.buf[i]>>(r.pos&7)&1 == 1
 	r.pos++
-	r.bitCount = 8
-}
-
-// bufferAhead loads the next 4 bytes into bitVal if there are that many left.
-// Only valid while bitCount <= 32. The byte-aligned fast paths need bitCount < 8,
-// so call unreadWholeBytes() before reading anything but bits.
-func (r *reader) bufferAhead() {
-	if r.size-r.pos < 4 {
-		return
-	}
-
-	r.bitVal |= uint64(binary.LittleEndian.Uint32(r.buf[r.pos:])) << r.bitCount
-	r.pos += 4
-	r.bitCount += 32
-}
-
-// unreadWholeBytes gives back the bytes that bufferAhead() loaded and nobody read.
-func (r *reader) unreadWholeBytes() {
-	r.pos -= r.bitCount >> 3
-	r.bitCount &= 7
-	r.bitVal &= 1<<r.bitCount - 1
+	return b
 }
 
 // readUBitVar reads a variable length uint32 with encoding in last to bits of 6 bit group

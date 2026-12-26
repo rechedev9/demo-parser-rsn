@@ -22,6 +22,11 @@ const (
 	gameRulesPrefixS2    = "m_pGameRules"
 )
 
+const (
+	minQueueSizeToDrain    = 1000
+	queueDrainPollInterval = time.Millisecond
+)
+
 // Parsing errors
 var (
 	// ErrCancelled signals that parsing was cancelled via Parser.Cancel()
@@ -236,6 +241,28 @@ var demoCommandMsgsCreators = map[msg.EDemoCommands]NetMessageCreator{
 	msg.EDemoCommands_DEM_Recovery:        func() proto.Message { return &msg.CDemoRecovery{} },
 }
 
+// enqueue sends m to the handling go-routine.
+// When the queue is full it waits until half of it is handled. With a plain send, every message handled
+// from then on would wake this go-routine up to send a single one, which slows the handling down.
+func (p *parser) enqueue(m any) {
+	size := cap(p.msgQueue)
+
+	if size >= minQueueSizeToDrain && len(p.msgQueue) == size {
+		for queued := size; queued > size/2; {
+			time.Sleep(queueDrainPollInterval)
+
+			left := len(p.msgQueue)
+			if left == queued {
+				break // slow or stuck handlers, let the send below block
+			}
+
+			queued = left
+		}
+	}
+
+	p.msgQueue <- m
+}
+
 func (p *parser) parseFrame() bool {
 	cmd := msg.EDemoCommands(p.bitReader.ReadVarInt32())
 
@@ -255,8 +282,8 @@ func (p *parser) parseFrame() bool {
 		p.bitReader.Skip(8)
 
 		if cmd == msg.EDemoCommands_DEM_Stop {
-			p.msgQueue <- ingameTickNumber(int32(tick))
-			p.msgQueue <- frameParsedToken
+			p.enqueue(ingameTickNumber(int32(tick)))
+			p.enqueue(frameParsedToken)
 
 			return false
 		}
@@ -271,15 +298,15 @@ func (p *parser) parseFrame() bool {
 		}
 
 		if msgType == msg.EDemoCommands_DEM_Stop {
-			p.msgQueue <- ingameTickNumber(int32(tick))
-			p.msgQueue <- frameParsedToken
+			p.enqueue(ingameTickNumber(int32(tick)))
+			p.enqueue(frameParsedToken)
 			return false
 		}
 
 		size = p.bitReader.ReadVarInt32()
 	}
 
-	p.msgQueue <- ingameTickNumber(int32(tick))
+	p.enqueue(ingameTickNumber(int32(tick)))
 
 	msgCreator := demoCommandMsgsCreators[msgType]
 	if msgCreator == nil {
@@ -356,14 +383,14 @@ func (p *parser) parseFrame() bool {
 		}
 	}
 
-	p.msgQueue <- m
+	p.enqueue(m)
 
 	switch m := m.(type) {
 	case *msg.CDemoPacket:
 		p.handleDemoPacket(m)
 
 	case *msg.CDemoFullPacket:
-		p.msgQueue <- m.StringTable
+		p.enqueue(m.StringTable)
 
 		if m.Packet.GetData() != nil {
 			p.handleDemoPacket(m.Packet)
@@ -371,7 +398,7 @@ func (p *parser) parseFrame() bool {
 	}
 
 	// Queue up some post processing
-	p.msgQueue <- frameParsedToken
+	p.enqueue(frameParsedToken)
 
 	return msgType != msg.EDemoCommands_DEM_Stop
 }
