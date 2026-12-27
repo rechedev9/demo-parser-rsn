@@ -202,6 +202,23 @@ const (
 // Parse a string table data blob, returning a list of item updates.
 //
 //nolint:funlen,gocognit
+// maxSnappyRatio is more than snappy can expand: a copy of 64 bytes takes at least 3.
+const maxSnappyRatio = 32
+
+// decodeSnappy is snappy.Decode for untrusted data, which declares its own decoded length.
+func decodeSnappy(dst, src []byte) ([]byte, error) {
+	n, err := snappy.DecodedLen(src)
+	if err != nil {
+		return nil, err
+	}
+
+	if n > maxSnappyRatio*len(src) {
+		return nil, snappy.ErrCorrupt
+	}
+
+	return snappy.Decode(dst, src)
+}
+
 func (p *parser) parseStringTable(
 	buf []byte,
 	numUpdates int32,
@@ -313,10 +330,14 @@ func (p *parser) parseStringTable(
 				}
 			}
 
+			if bitSize > uint(len(buf))*8 {
+				panic(fmt.Sprintf("stringtable item (%s, %d, %s) is larger than its table", name, index, key))
+			}
+
 			value = r.ReadBits(int(bitSize))
 
 			if isCompressed {
-				tmp, err := snappy.Decode(nil, value)
+				tmp, err := decodeSnappy(nil, value)
 				if err != nil {
 					panic(fmt.Sprintf("unable to decode snappy compressed stringtable item (%s, %d, %s): %s", name, index, key, err))
 				}
@@ -333,17 +354,22 @@ func (p *parser) parseStringTable(
 
 var instanceBaselineKeyRegex = regexp.MustCompile(`^\d+:\d+$`)
 
+// maxModelPreCache is more models than a map precaches.
+const maxModelPreCache = 1 << 16
+
 func (p *parser) processStringTable(tab *msg.CSVCMsg_CreateStringTable) {
 	if tab.GetName() == stNameModelPreCache {
+		if n := tab.GetNumEntries(); n > maxModelPreCache {
+			panic(fmt.Sprintf("invalid number of precached models %d", n))
+		}
+
 		for i := len(p.modelPreCache); i < int(tab.GetNumEntries()); i++ {
 			p.modelPreCache = append(p.modelPreCache, "")
 		}
 	}
 
 	if tab.GetDataCompressed() {
-		tmp := make([]byte, tab.GetUncompressedSize())
-
-		b, err := snappy.Decode(tmp, tab.StringData)
+		b, err := decodeSnappy(nil, tab.StringData)
 		if err != nil {
 			panic(err)
 		}

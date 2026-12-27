@@ -1,5 +1,9 @@
 package sendtablescs2
 
+// maxFieldElements is more than any CS2 array or vector holds. A damaged demo asks for billions,
+// and running out of memory ends the process instead of failing the parse.
+const maxFieldElements = 1 << 16
+
 type fieldState struct {
 	state []any
 }
@@ -62,6 +66,10 @@ func (s *fieldState) slot(z int) *any {
 }
 
 func (s *fieldState) grow(z int) {
+	if z >= maxFieldElements {
+		_panicf("invalid field index %d", z)
+	}
+
 	if z+2 > cap(s.state) {
 		newSlice := make([]any, z+1, max(z+2, len(s.state)*2))
 		copy(newSlice, s.state)

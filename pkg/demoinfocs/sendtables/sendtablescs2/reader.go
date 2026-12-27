@@ -118,12 +118,12 @@ func (r *reader) readByte() byte {
 
 // readBytes reads the given number of bytes
 func (r *reader) readBytes(n uint32) []byte {
+	if uint(n)<<3 > r.remBits() {
+		r.insufficientBufferPanic()
+	}
+
 	// Fast path if we're byte aligned
 	if r.pos&7 == 0 {
-		if uint(n)<<3 > r.remBits() {
-			r.insufficientBufferPanic()
-		}
-
 		start := r.pos >> 3
 		r.pos += uint(n) << 3
 

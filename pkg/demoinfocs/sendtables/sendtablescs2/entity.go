@@ -472,6 +472,9 @@ func (e *Entity) readFields(r *reader, pathCache *[]fieldPath) {
 
 		if updateCollection { //nolint:nestif
 			newLen := val.(uint64)
+			if newLen > maxFieldElements {
+				_panicf("invalid collection length %d", newLen)
+			}
 
 			// Retrieve the *fieldState pointer stored on the first update.
 			// We store a pointer so we can resize in place on subsequent updates

@@ -340,7 +340,7 @@ func (p *parser) parseFrame() bool {
 			dst = p.decompressBuffer[:cap(p.decompressBuffer)]
 		}
 
-		buf, err = snappy.Decode(dst, buf)
+		buf, err = decodeSnappy(dst, buf)
 		if err == nil && !isCSTVBroadcast {
 			p.decompressBuffer = buf
 		}
